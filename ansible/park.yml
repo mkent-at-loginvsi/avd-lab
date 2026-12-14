@@ -58,7 +58,8 @@
         label: "{{ item.name }}"
       register: vm_lists
 
-    # Domain controllers first when starting, so the session hosts can find the domain.
+    # Domain controllers and the OpenEMR server first when starting: the session hosts need the
+    # domain, and OpenEMR needs a head start (it is slow to come up) before sessions open it.
     - name: Build the VM list
       ansible.builtin.set_fact:
         vms: >-
@@ -66,7 +67,7 @@
              | sort(attribute='name') }}
         dcs: >-
           {{ vm_lists.results | map(attribute='json.value') | flatten
-             | selectattr('name', 'search', '(^|-)dc$') | list }}
+             | selectattr('name', 'search', '(^|-)(dc|openemr)$') | list }}
 
     - name: Show the targets
       ansible.builtin.debug:
@@ -100,7 +101,7 @@
       delay: 10
       when: power == 'park'
 
-    - name: Start the domain controller first
+    - name: Start the domain controller and OpenEMR first
       ansible.builtin.uri:
         url: "{{ arm }}{{ item.id }}/start?api-version=2024-03-01"
         method: POST
@@ -111,7 +112,7 @@
         label: "{{ item.name }}"
       when: power == 'unpark'
 
-    - name: Wait for the domain controller
+    - name: Wait for the domain controller and OpenEMR
       ansible.builtin.uri:
         url: "{{ arm }}{{ item.id }}/instanceView?api-version=2024-03-01"
         headers: "{{ auth }}"

@@ -52,6 +52,26 @@ first apply is slow and destroy removes it. See `appliance/README.labmgr.md` for
 
 See `README.labmgr.md` for the original Lab Manager description.
 
+## OpenEMR application server (`openemr/`)
+
+Optional application under test: one Ubuntu VM running OpenEMR and MariaDB in Docker (cloud-init,
+self-signed certificate). Login Enterprise reaches it from inside AVD sessions, so its VNet
+(`10.80.0.0/16`) is peered with the AVD lab's VNet and the server has a fixed private IP,
+`10.80.1.4`. Use `https://10.80.1.4` as `remoteapp_arguments` in the AVD deploy.
+
+- `openemr/terraform/` - the stack (own state, `/var/lib/semaphore/tfstate/openemr.tfstate`). It finds the
+  AVD VNet (`vnet-avdlab-*`, tag `managed_by=semaphore`) and creates the peering in both directions, so
+  **deploy the AVD lab first** (or set `peer_to_avd=false`, or pass `avd_vnet_id`).
+- `openemr/ansible/deploy.yml` / `destroy.yml` - Semaphore entrypoints; destroy needs no prompts and works
+  even if the AVD lab is already gone.
+- Park/unpark: the resource group is tagged `managed_by=semaphore`, so `Labs - Park/Unpark` include it;
+  unpark starts it together with the domain controller, before the session hosts.
+
+Semaphore templates (project `AVD-Lab`, repository/inventory/environment as the others):
+`OpenEMR - Deploy` (`openemr/ansible/deploy.yml`; survey: `admin_source_cidr`, `openemr_admin_password`
+secret, `vm_admin_password` secret, `vm_size`, `dns_hostname`, `openemr_version`, `peer_to_avd`) and
+`OpenEMR - Destroy` (`openemr/ansible/destroy.yml`). Login: user `admin` with `openemr_admin_password`.
+
 ## Publishing a RemoteApp
 
 Deploy takes `remoteapp_name`, `remoteapp_path` and `remoteapp_arguments` (a fixed command line
