@@ -39,7 +39,7 @@
           openemr_admin_password: "{{ openemr_admin_password }}"
           openemr_version: "{{ openemr_version | default('7.0.3') }}"
           admin_source_cidr: "{{ admin_source_cidr }}"
-          vm_size: "{{ vm_size | default('Standard_D2s_v4') }}"
+          vm_size: "{{ vm_size | default('Standard_D2as_v4') }}"
           peer_to_avd: "{{ (peer_to_avd | default('true') | string | lower) in ['true', '1', 'yes'] }}"
           avd_vnet_id: "{{ avd_vnet_id | default('') }}"
           labmgr_tags: "{{ tf_tags }}"

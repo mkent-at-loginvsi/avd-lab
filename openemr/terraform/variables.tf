@@ -52,7 +52,7 @@ variable "admin_source_cidr" {
 variable "vm_size" {
   type        = string
   description = "VM size (needs Gen 2 support)"
-  default     = "Standard_D2s_v4"
+  default     = "Standard_D2as_v4"
 }
 
 variable "peer_to_avd" {
