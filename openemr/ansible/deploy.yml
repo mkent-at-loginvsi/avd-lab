@@ -33,7 +33,7 @@
       vars:
         tf_vars:
           location: "{{ location | default('eastus') }}"
-          dns_hostname: "{{ dns_hostname | default('openemr') }}"
+          dns_hostname: "{{ dns_hostname | default('') }}"
           vm_admin_username: "{{ vm_admin_username | default('azureadministrator') }}"
           vm_admin_password: "{{ vm_admin_password }}"
           openemr_admin_password: "{{ openemr_admin_password }}"

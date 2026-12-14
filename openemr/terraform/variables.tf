@@ -6,8 +6,8 @@ variable "location" {
 
 variable "dns_hostname" {
   type        = string
-  description = "VM hostname and public DNS label: <dns_hostname>.<location>.cloudapp.azure.com. Empty generates openemr-<suffix>."
-  default     = "openemr"
+  description = "VM hostname and public DNS label: <dns_hostname>.<location>.cloudapp.azure.com. Must be unique in the region across all of Azure; empty generates openemr-<suffix>."
+  default     = ""
 
   validation {
     condition     = var.dns_hostname == "" || can(regex("^[a-z][a-z0-9-]{0,61}[a-z0-9]$", var.dns_hostname))
