@@ -1,5 +1,6 @@
 locals {
   openemr_enabled = contains(var.apps, "openemr")
+  le_mcp_enabled  = contains(var.apps, "le-mcp")
 
   # Compose interpolates $ in env files, so every value has $ doubled. The file is otherwise
   # written as KEY=value lines; the rest of the value is taken literally.
@@ -24,6 +25,8 @@ locals {
     CACHE_TYPE              = "redis"
     APP_DOMAIN              = var.public_url
     HOST                    = "0.0.0.0"
+    # le-mcp lives on appnet; allow the gateway to call exactly that subnet (private networks stay blocked otherwise)
+    SSRF_ALLOWED_NETWORKS = "[\"172.30.0.0/24\"]"
     # nginx (same compose network) terminates TLS; without this the gateway ignores X-Forwarded-Proto and redirects to http://
     FORWARDED_ALLOW_IPS          = "172.29.0.0/24"
     PORT                         = "4444"
@@ -37,6 +40,17 @@ locals {
     # Lab convenience: no forced password change at first login.
     PASSWORD_CHANGE_ENFORCEMENT_ENABLED = "false"
   } : k => replace(v, "$", "$$") }
+
+  le_esc = { for k, v in {
+    LE_BASE_URL     = var.le_base_url
+    LE_ALLOW_WRITES = var.le_allow_writes
+    LE_VERIFY_TLS   = var.le_verify_tls
+    LE_API_VERSION  = var.le_api_version
+    LE_TRANSPORT    = "streamable-http"
+    LE_PORT         = "8000"
+  } : k => replace(v, "$", "$$") }
+
+  le_env = join("\n", [for k in sort(keys(local.le_esc)) : "${k}=${local.le_esc[k]}"])
 
   gw_env    = join("\n", [for k in sort(keys(local.gw_esc)) : "${k}=${local.gw_esc[k]}"])
   gw_db_env = "POSTGRES_PASSWORD=${var.gateway_db_password}\nPOSTGRES_DB=mcp\n"
@@ -74,9 +88,22 @@ locals {
         b64  = base64encode("${local.openemr_env}\n")
       },
     ] : [],
+    local.le_mcp_enabled ? [
+      {
+        path = "/opt/appserver/apps/le-mcp/compose.yml"
+        perm = "0644"
+        b64  = base64encode(templatefile("${path.module}/templates/le-mcp.compose.yml", { le_mcp_source_ref = var.le_mcp_source_ref }))
+      },
+      {
+        path = "/opt/appserver/apps/le-mcp/app.env"
+        perm = "0600"
+        b64  = base64encode("${local.le_env}\n")
+      },
+    ] : [],
   )
 
-  app_names = concat(["mcp-gateway"], local.openemr_enabled ? ["openemr"] : [])
+  # le-mcp before openemr: registration waits for it, and openemr's first start is slow.
+  app_names = concat(["mcp-gateway"], local.le_mcp_enabled ? ["le-mcp"] : [], local.openemr_enabled ? ["openemr"] : [])
 }
 
 # Plan-time checks that need more than one variable (variable validation cannot cross-reference on Terraform 1.5).

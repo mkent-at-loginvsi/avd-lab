@@ -29,7 +29,7 @@ variable "vm_admin_password" {
 
 variable "apps" {
   type        = string
-  description = "Optional apps to deploy, comma-separated (valid: openemr). Empty = none. The MCP gateway is always deployed."
+  description = "Optional apps to deploy, comma-separated (valid: openemr, le-mcp). Empty = none. The MCP gateway is always deployed."
   default     = ""
 }
 
@@ -91,4 +91,33 @@ variable "gateway_admin_password" {
   type        = string
   description = "Password of the gateway's platform admin (also the default user password); at least 8 characters"
   sensitive   = true
+}
+
+variable "le_base_url" {
+  type        = string
+  description = "Login Enterprise appliance URL that le-mcp talks to"
+  default     = "https://leappliance.eastus.cloudapp.azure.com"
+}
+
+variable "le_allow_writes" {
+  type        = string
+  description = "1 lets le-mcp change things in Login Enterprise, 0 keeps it read-only"
+  default     = "1"
+}
+
+variable "le_verify_tls" {
+  type        = string
+  description = "1 verifies the appliance's TLS certificate, 0 accepts a self-signed one"
+  default     = "0"
+}
+
+variable "le_api_version" {
+  type    = string
+  default = "v8-preview"
+}
+
+variable "le_mcp_source_ref" {
+  type        = string
+  description = "Git ref of the public avd-lab repo that le-mcp is built from on the VM"
+  default     = "main"
 }

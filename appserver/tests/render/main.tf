@@ -17,6 +17,16 @@ variable "gateway_admin_password" {
   sensitive = true
 }
 
+variable "le_allow_writes" {
+  type    = string
+  default = "1"
+}
+
+variable "le_verify_tls" {
+  type    = string
+  default = "0"
+}
+
 module "apps" {
   source                   = "../../terraform/modules/apps"
   apps                     = var.apps
@@ -31,6 +41,11 @@ module "apps" {
   gateway_jwt_secret       = "jwtsecret0123456789abcdef0123456789"
   gateway_auth_secret      = "authsecret0123456789abcdef01234567"
   gateway_db_password      = "gwdbpw0123456789"
+  le_base_url              = "https://leappliance.example.com"
+  le_allow_writes          = var.le_allow_writes
+  le_verify_tls            = var.le_verify_tls
+  le_api_version           = "v8-preview"
+  le_mcp_source_ref        = "main"
 }
 
 output "userdata" {
@@ -44,4 +59,8 @@ output "app_rules" {
 
 output "openemr_enabled" {
   value = module.apps.openemr_enabled
+}
+
+output "le_mcp_enabled" {
+  value = module.apps.le_mcp_enabled
 }

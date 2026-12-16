@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "le-mcp"
+version = "0.1.0"
+requires-python = ">=3.10"
+# The server imports mcp.server.mcpserver.MCPServer, which is the 2.x API.
+dependencies = ["mcp==2.3.0", "httpx>=0.27"]
+
+[project.scripts]
+le-mcp = "le_mcp.server:main"
+
+[tool.setuptools]
+packages = ["le_mcp"]
+
+[tool.setuptools.package-data]
+le_mcp = ["openapi.json"]

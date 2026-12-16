@@ -13,7 +13,7 @@
     ARM_SUBSCRIPTION_ID: "{{ ARM_SUBSCRIPTION_ID }}"
     ARM_TENANT_ID: "{{ ARM_TENANT_ID }}"
   vars:
-    valid_apps: [openemr]
+    valid_apps: [openemr, le-mcp]
     tf_dir: "{{ playbook_dir }}/../terraform"
     tf_state: "{{ tf_state_dir | default('/var/lib/semaphore/tfstate') }}/{{ lab_name | default('appserver') }}.tfstate"
     tf_tags:
@@ -30,10 +30,11 @@
           - unknown_apps | length == 0
           - "'openemr' not in app_list or (openemr_admin_password | default('') | length) >= 8"
           - (gateway_admin_password | default('') | length) >= 12
+          - (le_token | default('') | length) == 0 or ((le_token | length) >= 8 and le_token is not search('[\\r\\n]'))
         fail_msg: >-
           Unknown app(s) {{ unknown_apps }}: valid optional apps are {{ valid_apps | join(', ') }}
           (leave apps empty for the gateway only). openemr needs openemr_admin_password and the
-          gateway needs gateway_admin_password, both at least 8 characters.
+          gateway needs gateway_admin_password (at least 12). le_token is optional (the Login Enterprise token, at least 8 characters, one line).
         quiet: true
 
     - name: Ensure the state directory exists
@@ -58,6 +59,11 @@
           gateway_admin_email: "{{ gateway_admin_email | default('admin@example.com') }}"
           gateway_admin_password: "{{ gateway_admin_password }}"
           mcp_gateway_version: "{{ mcp_gateway_version | default('v1.1.3') }}"
+          le_base_url: "{{ le_base_url | default('https://leappliance.eastus.cloudapp.azure.com') }}"
+          le_allow_writes: "{{ le_allow_writes | default('1') }}"
+          le_verify_tls: "{{ le_verify_tls | default('0') }}"
+          le_api_version: "{{ le_api_version | default('v8-preview') }}"
+          le_mcp_source_ref: "{{ le_mcp_source_ref | default('main') }}"
           openemr_admin_password: "{{ openemr_admin_password | default('') }}"
           openemr_version: "{{ openemr_version | default('7.0.3') }}"
           admin_source_cidr: "{{ admin_source_cidr }}"
@@ -107,6 +113,12 @@
       # Best-effort: Semaphore may not be inside admin_source_cidr.
       ignore_errors: true
 
+    - name: Register le-mcp in the gateway
+      ansible.builtin.include_tasks: tasks/register-le-mcp.yml
+      vars:
+        gw_base_url: "https://{{ outs.results[0].stdout }}:8443"
+      when: "'le-mcp' in app_list"
+
     - name: Wait for the OpenEMR web UI (first start installs OpenEMR, several minutes)
       ansible.builtin.wait_for:
         host: "{{ outs.results[0].stdout }}"
@@ -128,3 +140,4 @@
             {{ ('OpenEMR ' ~ oe_outs.results[0].stdout ~ " (admin access, user 'admin'). From AVD sessions use " ~ oe_outs.results[1].stdout
                 ~ ' (e.g. remoteapp_arguments in the AVD deploy). ' ~ ('Port 443 is answering.' if not oe_wait.failed else 'Port 443 not reachable from Semaphore yet - check from your workstation.'))
                if 'openemr' in app_list else 'OpenEMR is not deployed (apps does not include openemr).' }}
+          - "{{ le_mcp_registration_msg if 'le-mcp' in app_list else 'le-mcp is not deployed (apps does not include le-mcp).' }}"

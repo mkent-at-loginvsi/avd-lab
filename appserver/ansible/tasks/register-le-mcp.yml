@@ -1,0 +1,144 @@
+---
+# Registers le-mcp in the Context Forge gateway as "login-enterprise" (idempotent).
+# Inputs: gw_base_url (e.g. https://<ip>:8443), gateway_admin_email, gateway_admin_password.
+# Optional: register_retries (default 60), register_retry_delay (default 10 seconds), le_token (the Login Enterprise
+# System Access Token: the gateway stores it and sends it to le-mcp as a Bearer header on every call; empty = none).
+# The gateway API (v1.1.3): POST /v1/auth/email/login, GET/POST /v1/gateways, PUT /v1/gateways/{id}, GET /v1/tools.
+- name: Log in to the gateway
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/auth/email/login"
+    method: POST
+    body_format: json
+    body:
+      email: "{{ gateway_admin_email }}"
+      password: "{{ gateway_admin_password }}"
+    validate_certs: false
+    timeout: 20
+    status_code: [200, 401, 403]
+  register: gw_login
+  no_log: true
+  retries: "{{ register_retries | default(60) | int }}"
+  delay: "{{ register_retry_delay | default(10) | int }}"
+  until: gw_login.status is defined and gw_login.status in [200, 401, 403]
+  failed_when: false
+
+- name: Stop if the login did not work
+  ansible.builtin.assert:
+    that: gw_login.status | default(-1) == 200
+    fail_msg: >-
+      Could not log in to the gateway at {{ gw_base_url }} as {{ gateway_admin_email }}
+      (HTTP status {{ gw_login.status | default('none - gateway unreachable') }}). Check that the gateway is up and that
+      gateway_admin_password is the one the gateway was deployed with. Registering le-mcp by hand: open
+      {{ gw_base_url }}/admin, Gateways/MCP Servers, add "login-enterprise" with URL http://le-mcp:8000/mcp and transport Streamable HTTP.
+    quiet: true
+
+- name: List the gateway's registered MCP servers
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/gateways?include_inactive=true"
+    headers:
+      Authorization: "Bearer {{ gw_login.json.access_token }}"
+    validate_certs: false
+    timeout: 20
+  register: gw_list
+  no_log: true
+
+- name: Prepare the registration request
+  ansible.builtin.set_fact:
+    le_token_set: "{{ (le_token | default('')) | length > 0 }}"
+    gw_create_body: >-
+      {{ {'name': 'login-enterprise', 'url': 'http://le-mcp:8000/mcp', 'transport': 'STREAMABLEHTTP',
+          'description': 'Login Enterprise MCP server (hosted on the app server)'}
+         | combine({'auth_type': 'bearer', 'auth_token': le_token} if (le_token | default('') | length > 0) else {}) }}
+  no_log: true
+
+- name: Register login-enterprise
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/gateways"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ gw_login.json.access_token }}"
+    body_format: json
+    body: "{{ gw_create_body }}"
+    validate_certs: false
+    timeout: 120
+    status_code: [200, 201, 202, 409]
+  register: gw_create
+  no_log: true
+  when: gw_list.json | selectattr('name', 'equalto', 'login-enterprise') | list | length == 0
+  # le-mcp is built on first boot and may not be answering yet; the gateway refuses to register an unreachable server.
+  retries: "{{ register_retries | default(60) | int }}"
+  delay: "{{ register_retry_delay | default(10) | int }}"
+  until: gw_create.status is defined and gw_create.status in [200, 201, 202, 409]
+  failed_when: false
+
+- name: Stop if registering failed
+  ansible.builtin.assert:
+    that: gw_create is skipped or gw_create.status | default(-1) in [200, 201, 202, 409]
+    fail_msg: >-
+      The gateway at {{ gw_base_url }} would not register login-enterprise (last HTTP status
+      {{ gw_create.status | default('none') }}). le-mcp may still be building on the VM, or its build failed, or the gateway
+      cannot reach http://le-mcp:8000/mcp. Re-running this deploy alone does NOT rebuild le-mcp (the VM is untouched when
+      nothing changed). To make the VM retry the build, run the Semaphore templates "Labs - Park" then "Labs - Unpark"
+      (or restart vm-appserver in the Azure portal): the app server starts every app again at boot. Then re-run this deploy,
+      or register by hand in {{ gw_base_url }}/admin (name login-enterprise, URL http://le-mcp:8000/mcp, Streamable HTTP).
+    quiet: true
+
+- name: Look up the registered server again
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/gateways?include_inactive=true"
+    headers:
+      Authorization: "Bearer {{ gw_login.json.access_token }}"
+    validate_certs: false
+    timeout: 20
+  register: gw_after
+  no_log: true
+
+- name: Set the Login Enterprise token on the existing entry
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/gateways/{{ (gw_after.json | selectattr('name', 'equalto', 'login-enterprise') | list | first).id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ gw_login.json.access_token }}"
+    body_format: json
+    body:
+      auth_type: bearer
+      auth_token: "{{ le_token }}"
+    validate_certs: false
+    timeout: 120
+    status_code: [200, 422, 502]
+  register: gw_update
+  no_log: true
+  when: le_token_set | bool and (gw_create is skipped or gw_create.status | default(0) == 409)
+  failed_when: false
+
+- name: Stop if the token could not be set
+  ansible.builtin.assert:
+    that: gw_update is skipped or gw_update.status | default(-1) == 200
+    fail_msg: >-
+      The gateway at {{ gw_base_url }} would not accept the Login Enterprise token for login-enterprise
+      (HTTP status {{ gw_update.status | default('none') }}). Set it by hand in {{ gw_base_url }}/admin
+      (MCP Servers, login-enterprise, edit, authentication Bearer Token).
+    quiet: true
+
+- name: Count its tools
+  ansible.builtin.uri:
+    url: "{{ gw_base_url }}/v1/tools?limit=0&gateway_id={{ (gw_after.json | selectattr('name', 'equalto', 'login-enterprise') | list | first).id }}"
+    headers:
+      Authorization: "Bearer {{ gw_login.json.access_token }}"
+    validate_certs: false
+    timeout: 30
+  register: gw_tools
+  no_log: true
+
+- name: Report the registration
+  ansible.builtin.set_fact:
+    le_mcp_registration_msg: >-
+      login-enterprise {{ 'already registered' if gw_create is skipped else 'registered' }} in the gateway with
+      {{ gw_tools.json | length }} tools.
+      {{ ('Its Login Enterprise token was updated.' if gw_create is skipped else 'Registered with a Login Enterprise token.')
+         if le_token_set | bool else
+         ('Its Login Enterprise token was left unchanged (set the le_token Secret and re-run the deploy to set one).'
+          if gw_create is skipped else
+          'Registered WITHOUT a Login Enterprise token: its tools answer "No Login Enterprise token configured" until you add one (set the le_token Secret and re-run the deploy, or paste it in ' ~ gw_base_url ~ '/admin: MCP Servers, login-enterprise, edit, Bearer Token).') }}
+- ansible.builtin.debug:
+    msg: "{{ le_mcp_registration_msg }}"

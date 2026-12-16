@@ -1,0 +1,2 @@
+[console_scripts]
+le-mcp = le_mcp.server:main

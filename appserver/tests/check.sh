@@ -155,6 +155,75 @@ grep -q 'access *= "Deny"' "$HERE/../terraform/main.tf" && grep -q '4000' "$HERE
 # (n) structural: deploy.yml checks the gateway's /health, not just the open port
 grep -q '/health' "$HERE/../ansible/deploy.yml" && grep -q 'ansible.builtin.uri' "$HERE/../ansible/deploy.yml" && ok "(n) deploy.yml probes /health" || fail "(n) deploy.yml does not probe /health"
 
+# (p) le-mcp app: compose, env, network, no published ports, build from the public git URL
+if render lemcp '{"apps":["le-mcp"]}'; then
+  has lemcp /opt/appserver/apps/le-mcp/compose.yml && ok "(p) le-mcp compose written" || fail "(p) le-mcp compose missing"
+  if compose_ok lemcp le-mcp; then
+    python3 -I - "$TMP/lemcp/le-mcp.compose.json" <<'PY' && ok "(p) le-mcp compose rules + env" || fail "(p) le-mcp compose/env wrong"
+import json, sys
+d = json.load(open(sys.argv[1]))
+s = d["services"]["le-mcp"]
+bad = []
+if s.get("ports"): bad.append("publishes ports")
+if sorted(s.get("networks", {})) != ["appnet"]: bad.append(f"networks {sorted(s.get('networks', {}))}")
+if s.get("restart") != "unless-stopped": bad.append("restart policy")
+if s.get("build", {}).get("context") != "https://github.com/mkent-at-loginvsi/avd-lab.git#main:appserver/apps/le-mcp": bad.append(f"build context {s.get('build')}")
+n = d.get("networks", {}).get("appnet", {})
+if not n.get("external") or n.get("name") != "appnet": bad.append(f"appnet network {n}")
+env = s["environment"]
+want = {"LE_BASE_URL": "https://leappliance.example.com", "LE_ALLOW_WRITES": "1", "LE_VERIFY_TLS": "0", "LE_API_VERSION": "v8-preview", "LE_TRANSPORT": "streamable-http"}
+for k, v in want.items():
+    if env.get(k) != v: bad.append(f"{k}={env.get(k)!r} want {v!r}")
+if "LE_TOKEN" in env: bad.append("LE_TOKEN present in le-mcp environment")
+for b in bad: print("  -", b)
+sys.exit(1 if bad else 0)
+PY
+  else fail "(p) le-mcp compose config: $(cat "$TMP/lemcp/le-mcp.compose.err")"; fi
+else fail "(p) render failed: $(tail -5 "$TMP/lemcp/apply.log")"; fi
+
+# (q) the Login Enterprise token never reaches the VM: no LE_TOKEN key and no token variable anywhere in the render
+if render ltk '{"apps":["le-mcp"]}'; then
+  if grep -rIl "LE_TOKEN" "$TMP/ltk" 2>/dev/null | grep -v "apply.log\|\.tfstate\|/\.terraform" | grep -q .; then fail "(q) LE_TOKEN appears in the rendered files: $(grep -rIl LE_TOKEN "$TMP/ltk" | head -3)"; else ok "(q) no LE_TOKEN in the rendered cloud-init/app files"; fi
+else fail "(q) render failed: $(tail -5 "$TMP/ltk/apply.log")"; fi
+
+# (r) le-mcp needs no token variable at all (apps=["le-mcp"] alone renders), and the module takes none
+render lr '{"apps":["le-mcp"]}' && ok "(r) apps=[le-mcp] renders with no token input" || fail "(r) le-mcp alone fails to render: $(tail -5 "$TMP/lr/apply.log")"
+grep -rn "le_token" "$HERE/../terraform" --include=*.tf >/dev/null 2>&1 && fail "(r) le_token still referenced in Terraform: $(grep -rln le_token "$HERE/../terraform" --include=*.tf | head -3)" || ok "(r) no le_token in Terraform"
+
+# (s) gateway joins appnet and may call only that subnet; start.sh creates appnet first
+if compose_ok none mcp-gateway; then
+  python3 -I - "$TMP/none/mcp-gateway.compose.json" <<'PY' && ok "(s) gateway on appnet + SSRF allow-list" || fail "(s) gateway appnet/SSRF wrong"
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = d["services"]["gateway"]
+bad = []
+if sorted(g.get("networks", {})) != ["appnet", "default"]: bad.append(f"gateway networks {sorted(g.get('networks', {}))}")
+if not d.get("networks", {}).get("appnet", {}).get("external"): bad.append("appnet not external")
+raw = g["environment"].get("SSRF_ALLOWED_NETWORKS")
+try: val = json.loads(raw)
+except Exception: val = raw
+if val != ["172.30.0.0/24"]: bad.append(f"SSRF_ALLOWED_NETWORKS={raw!r}")
+for b in bad: print("  -", b)
+sys.exit(1 if bad else 0)
+PY
+fi
+SS="$TMP/none/files/opt/appserver/start.sh"
+NL="$(grep -n 'docker network create --subnet 172.30.0.0/24 appnet' "$SS" | head -1 | cut -d: -f1)"; DC="$(grep -n 'docker compose' "$SS" | head -1 | cut -d: -f1)"
+{ [ -n "$NL" ] && [ -n "$DC" ] && [ "$NL" -lt "$DC" ]; } && ok "(s) appnet created before the first app" || fail "(s) appnet creation missing or after first app (net=$NL compose=$DC)"
+grep -q -- '- git' "$TMP/none/userdata.json" && ok "(s) git package installed" || fail "(s) git package missing from cloud-init"
+
+# (t) both apps, naming, and 0/1 switches
+render both '{"apps":["le-mcp","openemr"]}' && has both /opt/appserver/apps/le-mcp/compose.yml && has both /opt/appserver/apps/openemr/compose.yml && ok "(t) both optional apps rendered" || fail "(t) both apps: $(tail -4 "$TMP/both/apply.log")"
+render badname '{"apps":["mcp"]}' ; grep -q "Valid optional apps: openemr, le-mcp" "$TMP/badname/apply.log" && ok "(t) unknown app lists both valid names" || fail "(t) message: $(tail -4 "$TMP/badname/apply.log")"
+for kv in '"le_allow_writes":"true"' '"le_verify_tls":""'; do
+  if render sw "{\"apps\":[\"le-mcp\"],$kv}"; then fail "(t) switch value $kv accepted"; else ok "(t) switch value $kv rejected"; fi
+done
+
+# (v) le-mcp builds before openemr (registration happens early; openemr's slow first start must not delay it)
+SB="$TMP/both/files/opt/appserver/start.sh"
+LN="$(grep -n 'apps/le-mcp/compose.yml' "$SB" | head -1 | cut -d: -f1)"; ON="$(grep -n 'apps/openemr/compose.yml' "$SB" | head -1 | cut -d: -f1)"
+{ [ -n "$LN" ] && [ -n "$ON" ] && [ "$LN" -lt "$ON" ]; } && ok "(v) le-mcp starts before openemr" || fail "(v) start order wrong (le-mcp line=$LN, openemr line=$ON)"
+
 # (d) unknown app name fails and names the valid one
 if render bad '{"apps":["nope"]}'; then fail "(d) unknown app was accepted"; else
   grep -q "Valid optional apps: openemr" "$TMP/bad/apply.log" && ok "(d) unknown app rejected, valid names listed" || fail "(d) error did not list openemr"; fi
@@ -166,5 +235,8 @@ if render short '{"apps":["openemr"],"openemr_admin_password":"abc"}'; then fail
 cd "$HERE/../terraform" && terraform init -backend=false -input=false >/dev/null 2>&1
 GOT="$(echo 'jsonencode(local.enabled_apps)' | terraform console -no-color -var 'apps= OpenEMR , ,openemr' -var vm_admin_password=x -var admin_source_cidr=1.2.3.4/32 2>&1 | tail -1)"
 [ "$GOT" = '"[\"openemr\"]"' ] && ok "(f) apps string normalised" || fail "(f) normalisation gave: $GOT"
+
+GOT="$(echo 'jsonencode(local.enabled_apps)' | terraform console -no-color -var 'apps= le-mcp, OpenEMR ,le-mcp' -var vm_admin_password=x -var admin_source_cidr=1.2.3.4/32 -var gateway_admin_password=x 2>&1 | tail -1)"
+[ "$GOT" = '"[\"le-mcp\",\"openemr\"]"' ] && ok "(u) le-mcp,openemr normalised and de-duplicated" || fail "(u) normalisation gave: $GOT"
 
 [ "$FAILS" -eq 0 ] && echo "ALL PASSED" || { echo "$FAILS FAILED"; exit 1; }

@@ -1,0 +1,14 @@
+# le-mcp (Login Enterprise MCP server): built on the VM from the public avd-lab repo, reachable only over appnet.
+services:
+  le-mcp:
+    image: le-mcp:local
+    build:
+      context: https://github.com/mkent-at-loginvsi/avd-lab.git#${le_mcp_source_ref}:appserver/apps/le-mcp
+    restart: unless-stopped
+    env_file: app.env
+    networks:
+      - appnet
+networks:
+  appnet:
+    external: true
+    name: appnet

@@ -53,6 +53,11 @@ module "apps" {
   gateway_jwt_secret       = random_password.gateway_jwt.result
   gateway_auth_secret      = random_password.gateway_auth.result
   gateway_db_password      = random_password.gateway_db.result
+  le_base_url              = var.le_base_url
+  le_allow_writes          = var.le_allow_writes
+  le_verify_tls            = var.le_verify_tls
+  le_api_version           = var.le_api_version
+  le_mcp_source_ref        = var.le_mcp_source_ref
 }
 
 resource "azurerm_resource_group" "lab" {

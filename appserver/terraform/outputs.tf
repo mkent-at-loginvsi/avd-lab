@@ -36,3 +36,7 @@ output "mcp_gateway_url" {
 output "mcp_gateway_private_url" {
   value = "https://${local.private_ip}:8443"
 }
+
+output "le_mcp_enabled" {
+  value = module.apps.le_mcp_enabled
+}

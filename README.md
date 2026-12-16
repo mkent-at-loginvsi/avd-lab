@@ -62,6 +62,7 @@ fixed private IP, `10.80.1.4`.
 |-----|-----------|------|----------------|
 | MCP gateway (IBM Context Forge: gateway, Postgres, Redis, nginx TLS) | yes | `8443` (self-signed) | `admin_source_cidr` |
 | OpenEMR (+ MariaDB), `apps=openemr` | optional | `443` (self-signed) | `admin_source_cidr` and the AVD VNet |
+| le-mcp (Login Enterprise MCP server), `apps=le-mcp` | optional | none (internal, `http://le-mcp:8000/mcp`) | only the gateway, over the Docker network `appnet` |
 
 SSH (22) is open to `admin_source_cidr` only; the AVD VNet is explicitly denied on 22 and 8443 (Azure would otherwise
 allow peered VNets). Everything restarts by itself after a park/unpark, and a systemd unit (`appserver-apps`) re-runs
@@ -70,10 +71,28 @@ or space, contain ` #`, or end in a space (Compose would cut them short).
 
 - **MCP gateway:** `https://<fqdn>:8443/admin` (login: `gateway_admin_email` / `gateway_admin_password`, at least 12 characters; Context Forge refuses shorter ones),
   `/health` for a health check. Image `ghcr.io/ibm/mcp-context-forge:<mcp_gateway_version>`. Postgres and Redis are
-  not published on the VM. Registering MCP servers in it is manual for now.
+  not published on the VM. The `le-mcp` app (below) is registered automatically; other MCP servers are added by hand.
 - **OpenEMR:** set `apps` to `openemr` (comma-separated for more apps later) and give `openemr_admin_password`.
   Login is user `admin`. Use `https://10.80.1.4` as `remoteapp_arguments` in the AVD deploy.
-- **Changing `apps` on a deployed server replaces the VM** (cloud-init changes force it); data lives on the OS disk.
+- **le-mcp:** set `apps` to `openemr,le-mcp` (any order). It is the Login Enterprise MCP server
+  (`appserver/apps/le-mcp/`, a copy of the maintainer's local project served over streamable HTTP instead of stdio). The VM
+  builds it from this **public** repo (`le_mcp_source_ref`, default `main`), runs it on the Docker network `appnet`
+  (`172.30.0.0/24`) shared with the gateway, and the deploy registers it in the gateway as `login-enterprise`
+  (idempotent; re-running never duplicates it). The gateway may call only that subnet (`SSRF_ALLOWED_NETWORKS`); other
+  private networks stay blocked. Settings: `le_base_url` (default `https://leappliance.eastus.cloudapp.azure.com`),
+  `le_allow_writes` (`1` allows POST/PUT/PATCH/DELETE to Login Enterprise, `0` is read-only), `le_verify_tls`
+  (`0` accepts the appliance's self-signed certificate), and `le_api_version`.
+  **The Login Enterprise token is optional at deploy time and is not put in the VM's startup configuration.** A new lab has no appliance yet,
+  so deploy without it: `login-enterprise` is registered without a token and its tools answer "No Login Enterprise token
+  configured". Once the appliance exists, add the encrypted Semaphore Secret `le_token` (the Login Enterprise System Access
+  Token) to the `appserver` environment and re-run `App Server - Deploy` with the same settings: nothing is replaced, the
+  deploy updates the gateway entry in place (the gateway keeps the token in its own database on the VM and sends it to le-mcp as a Bearer
+  header on every call). Or paste it in the gateway's `/admin` (MCP Servers, `login-enterprise`, edit, Bearer Token); an
+  empty `le_token` never erases a token set there. The token is never stored in the repo, cloud-init, Terraform state or logs. **Note:** Context Forge v1.1.3 does not encrypt the gateway-level token at rest, so anyone with root on the VM or a copy of its disk can read it; treat the app server like any host holding that token. Add `le_token` in Semaphore as an **extra variable** Secret (not an environment variable), or the playbook never sees it and registers without a token. A wrong or expired token is not detected at deploy time: call `connection_check` through the gateway to confirm.
+  If registration fails the deploy fails with the reason; re-run it, or add the server by hand in the gateway's `/admin` (name `login-enterprise`,
+  URL `http://le-mcp:8000/mcp`, transport Streamable HTTP). Tests: `appserver/tests/le-mcp-smoke.sh`,
+  `register-test.sh`, `validate-test.sh`.
+- **Changing `apps` or any `le_*` setting except the token replaces the VM** (cloud-init changes force it); adding or rotating `le_token` does not. Data lives on the OS disk, so when the VM is replaced the gateway database (a token pasted in `/admin`, anything registered by hand, issued API tokens) and OpenEMR's data are recreated; the deploy registers `login-enterprise` again, and re-applies the token only if the `le_token` Secret is set. If `le-mcp` fails to build on first boot, re-running the deploy does not retry it: run `Labs - Park` then `Labs - Unpark` (the app server starts every app at boot), then re-run the deploy.
 - `appserver/terraform/` - the stack (own state, `/var/lib/semaphore/tfstate/appserver.tfstate`). The apps are
   rendered by `appserver/terraform/modules/apps` (one compose file and env file per app). It finds the AVD VNet
   (`vnet-avdlab-*`, tag `managed_by=semaphore`) and creates the peering in both directions, so **deploy the AVD
@@ -90,7 +109,7 @@ Semaphore templates (project `AVD-Lab`, same repository and inventory as the oth
 The `appserver` environment holds the Azure `ARM_*` values, `admin_source_cidr` and `gateway_admin_email` as plain
 variables, and `vm_admin_password`, `gateway_admin_password` and `openemr_admin_password` as encrypted Secrets
 (added in the Semaphore UI, so they are never typed per run). The deploy survey only asks for `apps`, `vm_size`,
-`dns_hostname`, `mcp_gateway_version`, `openemr_version` and `peer_to_avd`. This replaces the old
+`dns_hostname`, `mcp_gateway_version`, `openemr_version`, `peer_to_avd`, `le_allow_writes` (`1` = le-mcp may change things in Login Enterprise, `0` = read-only), `le_verify_tls` and `le_base_url`. `le_token` is an optional encrypted Secret in the `appserver` environment (add it once the Login Enterprise appliance exists). This replaces the old
 `OpenEMR - Deploy` / `OpenEMR - Destroy` templates.
 
 ## Publishing a RemoteApp

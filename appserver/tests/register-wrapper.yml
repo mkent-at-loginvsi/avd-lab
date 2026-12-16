@@ -1,0 +1,7 @@
+---
+# Test wrapper: runs the registration tasks the way deploy.yml includes them.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_tasks: ../ansible/tasks/register-le-mcp.yml

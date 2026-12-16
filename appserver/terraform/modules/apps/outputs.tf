@@ -19,3 +19,7 @@ output "app_rules" {
 output "openemr_enabled" {
   value = local.openemr_enabled
 }
+
+output "le_mcp_enabled" {
+  value = local.le_mcp_enabled
+}
