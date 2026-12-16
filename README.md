@@ -85,11 +85,13 @@ or space, contain ` #`, or end in a space (Compose would cut them short).
 - Park/unpark: the resource group is tagged `managed_by=semaphore`, so `Labs - Park/Unpark` include it;
   unpark starts it together with the domain controller, before the session hosts.
 
-Semaphore templates (project `AVD-Lab`, repository/inventory/environment `azure-avd-lab` as the others):
-`App Server - Deploy` (`appserver/ansible/deploy.yml`; survey: `admin_source_cidr`, `vm_admin_password` secret,
-`gateway_admin_password` secret, `gateway_admin_email`, `apps`, `openemr_admin_password` secret, `vm_size`,
-`dns_hostname`, `mcp_gateway_version`, `openemr_version`, `peer_to_avd`) and `App Server - Destroy`
-(`appserver/ansible/destroy.yml`). This replaces the old `OpenEMR - Deploy` / `OpenEMR - Destroy` templates.
+Semaphore templates (project `AVD-Lab`, same repository and inventory as the others, environment `appserver`):
+`App Server - Deploy` (`appserver/ansible/deploy.yml`) and `App Server - Destroy` (`appserver/ansible/destroy.yml`).
+The `appserver` environment holds the Azure `ARM_*` values, `admin_source_cidr` and `gateway_admin_email` as plain
+variables, and `vm_admin_password`, `gateway_admin_password` and `openemr_admin_password` as encrypted Secrets
+(added in the Semaphore UI, so they are never typed per run). The deploy survey only asks for `apps`, `vm_size`,
+`dns_hostname`, `mcp_gateway_version`, `openemr_version` and `peer_to_avd`. This replaces the old
+`OpenEMR - Deploy` / `OpenEMR - Destroy` templates.
 
 ## Publishing a RemoteApp
 

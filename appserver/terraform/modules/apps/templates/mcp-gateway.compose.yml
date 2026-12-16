@@ -44,6 +44,13 @@ services:
     restart: unless-stopped
     volumes:
       - redis-data:/data
+# Pinned so the gateway can trust X-Forwarded-Proto from nginx (FORWARDED_ALLOW_IPS) without trusting '*'.
+# The gateway publishes no port, so only nginx on this network can reach it.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
 volumes:
   postgres-data:
   redis-data:

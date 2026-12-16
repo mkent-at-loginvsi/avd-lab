@@ -115,6 +115,22 @@ for b in bad: print("  -", b)
 sys.exit(1 if bad else 0)
 PY
 
+# (o) the gateway must trust X-Forwarded-Proto from nginx (otherwise post-login redirects go to http://):
+#     nginx and gateway share a compose network with a pinned subnet, and FORWARDED_ALLOW_IPS is exactly that subnet (never "*")
+python3 -I - "$TMP/none/mcp-gateway.compose.json" <<'PY' && ok "(o) gateway trusts proxy headers from the compose subnet only" || fail "(o) FORWARDED_ALLOW_IPS / pinned subnet wrong"
+import json, sys
+d = json.load(open(sys.argv[1]))
+env = d["services"]["gateway"]["environment"]
+subnets = [c["subnet"] for c in d.get("networks", {}).get("default", {}).get("ipam", {}).get("config", [])]
+bad = []
+if len(subnets) != 1: bad.append(f"default network subnets {subnets}")
+elif env.get("FORWARDED_ALLOW_IPS") != subnets[0]: bad.append(f"FORWARDED_ALLOW_IPS={env.get('FORWARDED_ALLOW_IPS')!r} want {subnets[0]!r}")
+if env.get("FORWARDED_ALLOW_IPS", "").strip() == "*": bad.append("must not be *")
+for b in bad: print("  -", b)
+sys.exit(1 if bad else 0)
+PY
+grep -q 'X-Forwarded-Proto https' "$TMP/none/files/opt/appserver/apps/mcp-gateway/nginx.conf" && ok "(o) nginx sends X-Forwarded-Proto https" || fail "(o) nginx does not send X-Forwarded-Proto https"
+
 # (j) gateway password shorter than 12 rejected, exactly 12 accepted
 if render g11 '{"gateway_admin_password":"Abcdefgh-12"}'; then fail "(j) 11-char gateway password accepted"; else ok "(j) 11-char gateway password rejected"; fi
 render g12 '{"gateway_admin_password":"Abcdefgh-123"}' && ok "(j) 12-char gateway password accepted" || fail "(j) 12-char rejected: $(tail -5 "$TMP/g12/apply.log")"

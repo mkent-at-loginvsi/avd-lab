@@ -14,16 +14,18 @@ locals {
   } : k => replace(v, "$", "$$") }
 
   gw_esc = { for k, v in {
-    PLATFORM_ADMIN_EMAIL         = var.gateway_admin_email
-    PLATFORM_ADMIN_PASSWORD      = var.gateway_admin_password
-    DEFAULT_USER_PASSWORD        = var.gateway_admin_password
-    JWT_SECRET_KEY               = var.gateway_jwt_secret
-    AUTH_ENCRYPTION_SECRET       = var.gateway_auth_secret
-    DATABASE_URL                 = "postgresql+psycopg://postgres:${var.gateway_db_password}@postgres:5432/mcp"
-    REDIS_URL                    = "redis://redis:6379/0"
-    CACHE_TYPE                   = "redis"
-    APP_DOMAIN                   = var.public_url
-    HOST                         = "0.0.0.0"
+    PLATFORM_ADMIN_EMAIL    = var.gateway_admin_email
+    PLATFORM_ADMIN_PASSWORD = var.gateway_admin_password
+    DEFAULT_USER_PASSWORD   = var.gateway_admin_password
+    JWT_SECRET_KEY          = var.gateway_jwt_secret
+    AUTH_ENCRYPTION_SECRET  = var.gateway_auth_secret
+    DATABASE_URL            = "postgresql+psycopg://postgres:${var.gateway_db_password}@postgres:5432/mcp"
+    REDIS_URL               = "redis://redis:6379/0"
+    CACHE_TYPE              = "redis"
+    APP_DOMAIN              = var.public_url
+    HOST                    = "0.0.0.0"
+    # nginx (same compose network) terminates TLS; without this the gateway ignores X-Forwarded-Proto and redirects to http://
+    FORWARDED_ALLOW_IPS          = "172.29.0.0/24"
     PORT                         = "4444"
     MCPGATEWAY_UI_ENABLED        = "true"
     MCPGATEWAY_ADMIN_API_ENABLED = "true"
