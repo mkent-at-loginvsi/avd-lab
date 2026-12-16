@@ -1,7 +1,7 @@
 ---
-# Tears down the OpenEMR lab (including the peering into the AVD lab's resource group) with no
+# Tears down the app server (including the peering into the AVD lab's resource group) with no
 # prompts. Terraform needs every variable even on destroy, so this supplies throwaway values.
-- name: Destroy the OpenEMR server
+- name: Destroy the app server
   hosts: localhost
   connection: local
   gather_facts: false
@@ -12,7 +12,7 @@
     ARM_TENANT_ID: "{{ ARM_TENANT_ID }}"
   vars:
     tf_dir: "{{ playbook_dir }}/../terraform"
-    tf_state: "{{ tf_state_dir | default('/var/lib/semaphore/tfstate') }}/{{ lab_name | default('openemr') }}.tfstate"
+    tf_state: "{{ tf_state_dir | default('/var/lib/semaphore/tfstate') }}/{{ lab_name | default('appserver') }}.tfstate"
     throwaway_password: "Unused-For-Destroy-1!"
   tasks:
     - name: Look for the Terraform state
@@ -38,6 +38,7 @@
       vars:
         tf_vars:
           vm_admin_password: "{{ throwaway_password }}"
+          gateway_admin_password: "{{ throwaway_password }}"
           openemr_admin_password: "{{ throwaway_password }}"
           admin_source_cidr: "0.0.0.0/32"
 

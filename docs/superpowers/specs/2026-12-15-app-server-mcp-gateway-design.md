@@ -1,0 +1,101 @@
+# App server with an MCP gateway and optional apps
+
+## Intent
+The current `openemr/` stack is one Ubuntu VM that runs OpenEMR in Docker. Make it a generic **app server**:
+one VM that runs several Docker apps, each as its own compose project. An **MCP gateway** (IBM Context Forge)
+is a standard component that is always deployed. **OpenEMR** becomes an optional app on the same VM.
+
+Why: the user wants fewer Azure VMs because of quota, and wants the gateway to be a normal part of the lab
+rather than something named after OpenEMR. Callers (confirmed by the user): AI agents run by the admin, from `admin_source_cidr`. The user wants to move their
+locally run Login Enterprise MCP server ("le-mcp") behind this gateway.
+
+## Goals
+- Rename and restructure `openemr/` to `appserver/`: neutral names everywhere (directory, Terraform resources, state
+  file, resource group, VM, DNS default, Ansible, park/unpark, README, Semaphore template names).
+- Apps are independent compose projects under `/opt/appserver/apps/<app>/`. A variable `apps` (list) chooses the
+  optional ones; the gateway is always included.
+- Step 1 (restructure): the framework and OpenEMR as an optional app, behaving as it does today.
+- Step 2: add Context Forge as the gateway app, with its own ports, firewall rules, secrets and outputs.
+- Keep what works today: peering to the AVD VNet, fixed private IP `10.80.1.4`, park/unpark starting the server
+  before the session hosts, destroy without prompts, `managed_by=semaphore` tags.
+
+## Non-goals / anti-goals
+- No migration of an existing deployment (nothing important is deployed; a destroy and redeploy is fine).
+- Not part of the AVD stack: deploy or destroy never touches AVD resources (beyond the peering).
+- No HA, backups, trusted certificates, SSO, monitoring stack or real/PHI data.
+- No registration of MCP servers in the gateway, and no exposing OpenEMR through it. The gateway is deployed and
+  reachable; what goes into it is later work. Moving the user's local Login Enterprise MCP server ("le-mcp") behind
+  the gateway (either hosted as a third app or registered from elsewhere) is a separate follow-up project, agreed with the user.
+- Failure even if it technically works: the gateway reserving so much CPU/RAM that the VM can't run OpenEMR too,
+  or Postgres/Redis reachable from the network.
+
+## Constraints
+- Azure quota is the reason for one VM. Context Forge's stock compose file reserves roughly 16 CPU / 16 GB
+  (3 gateway replicas, nginx, Postgres, Redis, PgBouncer), so it cannot be used as is.
+- Context Forge's compose publishes Postgres (5433), PgBouncer (6432) and Redis (6379) on the host, uses a
+  hardcoded Postgres password and unauthenticated Redis, and sets Postgres/Redis without a restart policy.
+  All of that must be overridden.
+- Compose refuses to start without `JWT_SECRET_KEY`, `AUTH_ENCRYPTION_SECRET`, `PLATFORM_ADMIN_PASSWORD`
+  and `DEFAULT_USER_PASSWORD`.
+- The stock compose builds the gateway image locally; a pre-built image is wanted (version to be verified).
+
+## Approaches considered
+- **A. One app server VM, one compose project per app (chosen).** One VM, one public IP, one peering. Cost: apps
+  share a lifecycle; changing the `apps` list means redeploying the VM (or SSH, which Semaphore may not be allowed to do).
+- B. Two independent stacks (gateway stack, OpenEMR stack as is). No rename, independent lifecycles, but a second VM,
+  IP and peering, and it doesn't give the "app server" model.
+- C. A shared Terraform module with one stack per VM. Least duplication for many apps; more work now than needed.
+
+## Design (A)
+- **Layout:** `appserver/terraform` (own state `appserver.tfstate`), `appserver/ansible/deploy.yml` + `destroy.yml`,
+  `appserver/terraform/templates/` with cloud-init and one compose template per app (`mcp-gateway`, `openemr`).
+- **Mechanism:** Terraform renders cloud-init from the `apps` list: for each enabled app it writes the compose file
+  and a `0600` env file (base64, as today) under `/opt/appserver/apps/<app>/`, and `start.sh` runs
+  `docker compose up -d` per app. Every container has `restart: unless-stopped` and Docker is enabled at boot,
+  so everything returns after unpark. Docker Compose v2 plugin is installed by cloud-init.
+- **Network/NSG:** VNet `10.80.0.0/16`, subnet `10.80.1.0/24`, private IP `.4`, peering as today. Rules per enabled app:
+  gateway HTTPS (own port, from `admin_source_cidr` only) and OpenEMR 443 (from `admin_source_cidr` and the AVD VNet); SSH 22
+  from `admin_source_cidr` only. OpenEMR's rule exists only when OpenEMR is enabled.
+- **Gateway app (step 2):** a trimmed compose of Context Forge: 1 gateway replica (low `GUNICORN_WORKERS`),
+  Postgres, Redis, and nginx for self-signed TLS (via the project's TLS option, to be confirmed). Postgres and Redis
+  are not published to the host; both get restart policies; Postgres password comes from `random_password`.
+  `JWT_SECRET_KEY` and `AUTH_ENCRYPTION_SECRET` are generated by Terraform; `PLATFORM_ADMIN_EMAIL`,
+  `PLATFORM_ADMIN_PASSWORD` (also used for `DEFAULT_USER_PASSWORD`) come from prompts. `APP_DOMAIN` is the VM's
+  public URL. Admin UI at `/admin`, health at `/health`.
+- **Ports:** the gateway uses HTTPS on 8443 so OpenEMR keeps 443 (Context Forge's TLS option already uses 8443).
+- **Variables:** `apps` (default `[]`, so just the gateway; `["openemr"]` adds OpenEMR), `mcp_gateway_version`,
+  `gateway_admin_email`, `gateway_admin_password` (secret), existing `openemr_*` variables only used when enabled
+  (with validation: `openemr_admin_password` required if OpenEMR is enabled), `vm_size` default `Standard_D4as_v4`.
+- **Outputs:** generic `appserver_*` (public IP, FQDN, private IP) plus `mcp_gateway_url` / `mcp_gateway_private_url`,
+  and `openemr_url` / `openemr_private_url` only when enabled.
+- **Deploy playbook:** writes tfvars, init, apply, waits for the enabled apps' ports (best-effort from Semaphore),
+  prints the URLs. **Park/unpark:** regex becomes `(dc|appserver)$`. **Semaphore templates:** `App Server - Deploy`
+  / `App Server - Destroy`; README updated, old OpenEMR template names removed from the README.
+
+## Calls I made (correct any)
+Directory/name `appserver`; gateway always on, `apps` default empty; gateway on 8443; `D4as_v4` default;
+slim own compose rather than the stock file; one admin password for both `PLATFORM_ADMIN_PASSWORD` and
+`DEFAULT_USER_PASSWORD`; generated secrets in Terraform state; self-signed certificates.
+
+Added after the builder check (my calls):
+- Semaphore surveys only take strings, so the deploy playbook takes `apps` as a comma-separated string
+  (e.g. `openemr`; empty = gateway only) and turns it into the Terraform list; unknown names fail with a clear message.
+- Changing `apps` on an existing deployment replaces the VM (cloud-init changes force it). That is accepted: the lab is
+  disposable and data lives on the OS disk. No `ignore_changes`, no SSH-based updates.
+- No data migration. But `vm-openemr` IS currently deployed (`RG-OPENEMR-E99E14`, found with `az vm list`), so it must be
+  destroyed with the existing `OpenEMR - Destroy` template BEFORE the rename; otherwise its state file, resource group,
+  `10.80.0.0/16` VNet and AVD peering are orphaned. This is a step 0 in the plan.
+- Quota checked with `az` (eastus): DASv4 family 4/10 vCPUs used, total regional 14/20. After destroying `vm-openemr`
+  (2 vCPU), a `Standard_D4as_v4` brings DASv4 to 6/10 and regional to 16/20, so the default fits.
+- Gateway clients: AI agents run by the admin, from `admin_source_cidr`. So the gateway's 8443 rule allows
+  `admin_source_cidr` only (no AVD VNet rule); OpenEMR's 443 keeps the AVD VNet rule.
+- Prefer a pre-built Context Forge image. If none usable exists, fall back to building it on the VM in cloud-init
+  (slower boot, bigger disk) and say so in the README.
+
+## Left to the builder
+Exact compose files and nginx config; the pre-built Context Forge image and tag (and whether the docs' tags exist);
+how the gateway behaves with 1 replica on 4 vCPU / 16 GB; NSG priorities; validation details; first-run timing.
+
+## Verification
+`terraform validate`, `ansible-playbook --syntax-check`, `docker compose config` on each rendered compose file,
+park.yml dry run. A real deploy needs your Azure subscription, so I will not run one unless you ask.

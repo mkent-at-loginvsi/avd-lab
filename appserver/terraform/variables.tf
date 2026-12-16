@@ -6,7 +6,7 @@ variable "location" {
 
 variable "dns_hostname" {
   type        = string
-  description = "VM hostname and public DNS label: <dns_hostname>.<location>.cloudapp.azure.com. Must be unique in the region across all of Azure; empty generates openemr-<suffix>."
+  description = "VM hostname and public DNS label: <dns_hostname>.<location>.cloudapp.azure.com. Must be unique in the region across all of Azure; empty generates appserver-<suffix>."
   default     = ""
 
   validation {
@@ -27,15 +27,17 @@ variable "vm_admin_password" {
   sensitive   = true
 }
 
+variable "apps" {
+  type        = string
+  description = "Optional apps to deploy, comma-separated (valid: openemr). Empty = none. The MCP gateway is always deployed."
+  default     = ""
+}
+
 variable "openemr_admin_password" {
   type        = string
-  description = "Password for the OpenEMR 'admin' application user (lab use only, no PHI)"
+  description = "Password for the OpenEMR 'admin' application user (lab use only, no PHI). Required when apps includes openemr."
   sensitive   = true
-
-  validation {
-    condition     = length(var.openemr_admin_password) >= 8 && !can(regex("[\\r\\n]", var.openemr_admin_password))
-    error_message = "openemr_admin_password must be at least 8 characters and a single line."
-  }
+  default     = ""
 }
 
 variable "openemr_version" {
@@ -52,12 +54,12 @@ variable "admin_source_cidr" {
 variable "vm_size" {
   type        = string
   description = "VM size (needs Gen 2 support)"
-  default     = "Standard_D2as_v4"
+  default     = "Standard_D4as_v4"
 }
 
 variable "peer_to_avd" {
   type        = bool
-  description = "Peer this VNet with the AVD lab's VNet so session hosts can reach OpenEMR privately. Deploy fails if true and no AVD VNet exists."
+  description = "Peer this VNet with the AVD lab's VNet so session hosts can reach the apps privately. Deploy fails if true and no AVD VNet exists."
   default     = true
 }
 
@@ -71,4 +73,22 @@ variable "labmgr_tags" {
   type        = map(string)
   description = "Tags applied to every taggable resource (must include managed_by=semaphore so park/unpark finds the lab)"
   default     = {}
+}
+
+variable "mcp_gateway_version" {
+  type        = string
+  description = "Tag of the ghcr.io/ibm/mcp-context-forge image (the MCP gateway is always deployed)"
+  default     = "v1.1.3"
+}
+
+variable "gateway_admin_email" {
+  type        = string
+  description = "Email of the gateway's platform admin (login for /admin)"
+  default     = "admin@example.com"
+}
+
+variable "gateway_admin_password" {
+  type        = string
+  description = "Password of the gateway's platform admin (also the default user password); at least 8 characters"
+  sensitive   = true
 }

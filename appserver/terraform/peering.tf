@@ -17,7 +17,7 @@ locals {
   avd_name = try(split("/", local.avd_vnet_id)[8], "")
 }
 
-# Clear failure instead of a silent no-peering lab. Not evaluated on destroy, so tearing OpenEMR
+# Clear failure instead of a silent no-peering lab. Not evaluated on destroy, so tearing the app server
 # down still works after the AVD lab is gone.
 resource "terraform_data" "require_avd" {
   count = var.peer_to_avd ? 1 : 0
@@ -34,9 +34,9 @@ resource "terraform_data" "require_avd" {
   }
 }
 
-resource "azurerm_virtual_network_peering" "openemr_to_avd" {
+resource "azurerm_virtual_network_peering" "appserver_to_avd" {
   count                     = local.peer ? 1 : 0
-  name                      = "openemr-to-avd"
+  name                      = "appserver-to-avd"
   resource_group_name       = azurerm_resource_group.lab.name
   virtual_network_name      = azurerm_virtual_network.lab.name
   remote_virtual_network_id = local.avd_vnet_id
@@ -44,7 +44,7 @@ resource "azurerm_virtual_network_peering" "openemr_to_avd" {
 }
 
 # The reverse direction lives in the AVD lab's resource group; destroy removes it.
-resource "azurerm_virtual_network_peering" "avd_to_openemr" {
+resource "azurerm_virtual_network_peering" "avd_to_appserver" {
   count                     = local.peer ? 1 : 0
   name                      = "avd-to-${azurerm_virtual_network.lab.name}"
   resource_group_name       = local.avd_rg

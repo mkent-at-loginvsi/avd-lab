@@ -1,0 +1,22 @@
+services:
+  openemr-db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    env_file: app.env
+    volumes:
+      - openemr-db:/var/lib/mysql
+  # The OpenEMR image retries until the database accepts connections, then installs itself.
+  openemr:
+    image: openemr/openemr:${openemr_version}
+    restart: unless-stopped
+    env_file: app.env
+    depends_on:
+      - openemr-db
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - openemr-sites:/var/www/localhost/htdocs/openemr/sites
+volumes:
+  openemr-db:
+  openemr-sites:

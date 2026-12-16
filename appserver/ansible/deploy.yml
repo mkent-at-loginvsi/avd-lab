@@ -1,0 +1,130 @@
+---
+# Semaphore entrypoint for the app server: terraform apply (VNet, Ubuntu VM running Docker apps,
+# peering to the AVD lab's VNet), then waits for the web UIs. The MCP gateway (IBM Context Forge) is
+# always deployed; `apps` (comma-separated, e.g. "openemr") adds optional apps. Deploy the AVD lab
+# first unless peer_to_avd=false.
+- name: Deploy the app server
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    ARM_CLIENT_ID: "{{ ARM_CLIENT_ID }}"
+    ARM_CLIENT_SECRET: "{{ ARM_CLIENT_SECRET }}"
+    ARM_SUBSCRIPTION_ID: "{{ ARM_SUBSCRIPTION_ID }}"
+    ARM_TENANT_ID: "{{ ARM_TENANT_ID }}"
+  vars:
+    valid_apps: [openemr]
+    tf_dir: "{{ playbook_dir }}/../terraform"
+    tf_state: "{{ tf_state_dir | default('/var/lib/semaphore/tfstate') }}/{{ lab_name | default('appserver') }}.tfstate"
+    tf_tags:
+      purpose: "{{ purpose | default('appserver') }}"
+      managed_by: semaphore
+    # Trimmed, lower-cased, de-duplicated, empty entries dropped (same rules as the Terraform side).
+    app_list: "{{ (apps | default('')) | lower | split(',') | map('trim') | reject('equalto', '') | unique | list }}"
+    unknown_apps: "{{ app_list | difference(valid_apps) }}"
+  tasks:
+    - name: Check the apps list and passwords
+      tags: [validate]
+      ansible.builtin.assert:
+        that:
+          - unknown_apps | length == 0
+          - "'openemr' not in app_list or (openemr_admin_password | default('') | length) >= 8"
+          - (gateway_admin_password | default('') | length) >= 12
+        fail_msg: >-
+          Unknown app(s) {{ unknown_apps }}: valid optional apps are {{ valid_apps | join(', ') }}
+          (leave apps empty for the gateway only). openemr needs openemr_admin_password and the
+          gateway needs gateway_admin_password, both at least 8 characters.
+        quiet: true
+
+    - name: Ensure the state directory exists
+      ansible.builtin.file:
+        path: "{{ tf_state | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: Write Terraform variables file
+      ansible.builtin.copy:
+        dest: "{{ tf_dir }}/lab.auto.tfvars.json"
+        mode: "0600"
+        content: "{{ tf_vars | to_nice_json }}"
+      no_log: true
+      vars:
+        tf_vars:
+          location: "{{ location | default('eastus') }}"
+          dns_hostname: "{{ dns_hostname | default('') }}"
+          vm_admin_username: "{{ vm_admin_username | default('azureadministrator') }}"
+          vm_admin_password: "{{ vm_admin_password }}"
+          apps: "{{ app_list | join(',') }}"
+          gateway_admin_email: "{{ gateway_admin_email | default('admin@example.com') }}"
+          gateway_admin_password: "{{ gateway_admin_password }}"
+          mcp_gateway_version: "{{ mcp_gateway_version | default('v1.1.3') }}"
+          openemr_admin_password: "{{ openemr_admin_password | default('') }}"
+          openemr_version: "{{ openemr_version | default('7.0.3') }}"
+          admin_source_cidr: "{{ admin_source_cidr }}"
+          vm_size: "{{ vm_size | default('Standard_D4as_v4') }}"
+          peer_to_avd: "{{ (peer_to_avd | default('true') | string | lower) in ['true', '1', 'yes'] }}"
+          avd_vnet_id: "{{ avd_vnet_id | default('') }}"
+          labmgr_tags: "{{ tf_tags }}"
+
+    - name: terraform init
+      ansible.builtin.command:
+        cmd: terraform init -input=false -no-color
+        chdir: "{{ tf_dir }}"
+      changed_when: false
+
+    - name: terraform apply
+      ansible.builtin.command:
+        cmd: terraform apply -auto-approve -input=false -no-color -state={{ tf_state }}
+        chdir: "{{ tf_dir }}"
+
+    - name: Read the server addresses
+      ansible.builtin.command:
+        cmd: terraform output -raw -state={{ tf_state }} {{ item }}
+        chdir: "{{ tf_dir }}"
+      loop: [appserver_public_ip, mcp_gateway_url, mcp_gateway_private_url]
+      register: outs
+      changed_when: false
+
+    - name: Read the OpenEMR addresses
+      ansible.builtin.command:
+        cmd: terraform output -raw -state={{ tf_state }} {{ item }}
+        chdir: "{{ tf_dir }}"
+      loop: [openemr_url, openemr_private_url]
+      register: oe_outs
+      changed_when: false
+      when: "'openemr' in app_list"
+
+    - name: Wait for the MCP gateway health check (first start pulls images and runs migrations, several minutes)
+      ansible.builtin.uri:
+        url: "https://{{ outs.results[0].stdout }}:8443/health"
+        validate_certs: false
+        status_code: 200
+        timeout: 10
+      register: gw_wait
+      retries: 80
+      delay: 15
+      until: gw_wait.status is defined and gw_wait.status == 200
+      # Best-effort: Semaphore may not be inside admin_source_cidr.
+      ignore_errors: true
+
+    - name: Wait for the OpenEMR web UI (first start installs OpenEMR, several minutes)
+      ansible.builtin.wait_for:
+        host: "{{ outs.results[0].stdout }}"
+        port: 443
+        delay: 30
+        timeout: 1500
+      register: oe_wait
+      when: "'openemr' in app_list"
+      ignore_errors: true
+
+    - name: Show where the apps are
+      ansible.builtin.debug:
+        msg:
+          - >-
+            MCP gateway {{ outs.results[1].stdout }}/admin (self-signed certificate, user
+            {{ gateway_admin_email | default('admin@example.com') }}), private {{ outs.results[2].stdout }}.
+            {{ '/health is answering.' if not gw_wait.failed else '/health not reachable from Semaphore (or not up yet) - check from your workstation.' }}
+          - >-
+            {{ ('OpenEMR ' ~ oe_outs.results[0].stdout ~ " (admin access, user 'admin'). From AVD sessions use " ~ oe_outs.results[1].stdout
+                ~ ' (e.g. remoteapp_arguments in the AVD deploy). ' ~ ('Port 443 is answering.' if not oe_wait.failed else 'Port 443 not reachable from Semaphore yet - check from your workstation.'))
+               if 'openemr' in app_list else 'OpenEMR is not deployed (apps does not include openemr).' }}

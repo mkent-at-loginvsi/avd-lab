@@ -1,0 +1,44 @@
+#cloud-config
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+write_files:
+%{ for f in files ~}
+  - path: ${f.path}
+    permissions: "${f.perm}"
+    encoding: b64
+    content: ${f.b64}
+%{ endfor ~}
+  # start.sh is idempotent and runs at every boot (systemd unit below), so an app that failed
+  # once (slow image pull, bad config) is retried and never blocks the other apps.
+  - path: /opt/appserver/start.sh
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+%{ for a in apps ~}
+      (
+        set -e
+        if [ -x /opt/appserver/apps/${a}/pre-start.sh ]; then /opt/appserver/apps/${a}/pre-start.sh; fi
+        docker compose -p ${a} -f /opt/appserver/apps/${a}/compose.yml up -d
+      ) || echo "app ${a} failed to start" >&2
+%{ endfor ~}
+  - path: /etc/systemd/system/appserver-apps.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Start the app server's compose projects
+      After=docker.service network-online.target
+      Requires=docker.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      TimeoutStartSec=infinity
+      ExecStart=/opt/appserver/start.sh
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - systemctl enable --now docker
+  - systemctl daemon-reload
+  - systemctl enable appserver-apps.service
+  - systemctl start --no-block appserver-apps.service

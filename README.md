@@ -52,25 +52,44 @@ first apply is slow and destroy removes it. See `appliance/README.labmgr.md` for
 
 See `README.labmgr.md` for the original Lab Manager description.
 
-## OpenEMR application server (`openemr/`)
+## App server (`appserver/`)
 
-Optional application under test: one Ubuntu VM running OpenEMR and MariaDB in Docker (cloud-init,
-self-signed certificate). Login Enterprise reaches it from inside AVD sessions, so its VNet
-(`10.80.0.0/16`) is peered with the AVD lab's VNet and the server has a fixed private IP,
-`10.80.1.4`. Use `https://10.80.1.4` as `remoteapp_arguments` in the AVD deploy.
+One Ubuntu VM (default `Standard_D4as_v4`) that runs Docker apps, each as its own compose project under
+`/opt/appserver/apps/<app>/`. Its VNet (`10.80.0.0/16`) is peered with the AVD lab's VNet and the server has a
+fixed private IP, `10.80.1.4`.
 
-- `openemr/terraform/` - the stack (own state, `/var/lib/semaphore/tfstate/openemr.tfstate`). It finds the
-  AVD VNet (`vnet-avdlab-*`, tag `managed_by=semaphore`) and creates the peering in both directions, so
-  **deploy the AVD lab first** (or set `peer_to_avd=false`, or pass `avd_vnet_id`).
-- `openemr/ansible/deploy.yml` / `destroy.yml` - Semaphore entrypoints; destroy needs no prompts and works
+| App | Always on? | Port | Reachable from |
+|-----|-----------|------|----------------|
+| MCP gateway (IBM Context Forge: gateway, Postgres, Redis, nginx TLS) | yes | `8443` (self-signed) | `admin_source_cidr` |
+| OpenEMR (+ MariaDB), `apps=openemr` | optional | `443` (self-signed) | `admin_source_cidr` and the AVD VNet |
+
+SSH (22) is open to `admin_source_cidr` only; the AVD VNet is explicitly denied on 22 and 8443 (Azure would otherwise
+allow peered VNets). Everything restarts by itself after a park/unpark, and a systemd unit (`appserver-apps`) re-runs
+the idempotent start script at every boot, so an app that failed once is retried. Passwords must not start with a quote
+or space, contain ` #`, or end in a space (Compose would cut them short).
+
+- **MCP gateway:** `https://<fqdn>:8443/admin` (login: `gateway_admin_email` / `gateway_admin_password`, at least 12 characters; Context Forge refuses shorter ones),
+  `/health` for a health check. Image `ghcr.io/ibm/mcp-context-forge:<mcp_gateway_version>`. Postgres and Redis are
+  not published on the VM. Registering MCP servers in it is manual for now.
+- **OpenEMR:** set `apps` to `openemr` (comma-separated for more apps later) and give `openemr_admin_password`.
+  Login is user `admin`. Use `https://10.80.1.4` as `remoteapp_arguments` in the AVD deploy.
+- **Changing `apps` on a deployed server replaces the VM** (cloud-init changes force it); data lives on the OS disk.
+- `appserver/terraform/` - the stack (own state, `/var/lib/semaphore/tfstate/appserver.tfstate`). The apps are
+  rendered by `appserver/terraform/modules/apps` (one compose file and env file per app). It finds the AVD VNet
+  (`vnet-avdlab-*`, tag `managed_by=semaphore`) and creates the peering in both directions, so **deploy the AVD
+  lab first** (or set `peer_to_avd=false`, or pass `avd_vnet_id`).
+- `appserver/ansible/deploy.yml` / `destroy.yml` - Semaphore entrypoints; destroy needs no prompts and works
   even if the AVD lab is already gone.
+- `appserver/tests/check.sh` - offline checks of the rendered cloud-init and compose files (needs `terraform`,
+  `docker` (client only) and `python3` with PyYAML).
 - Park/unpark: the resource group is tagged `managed_by=semaphore`, so `Labs - Park/Unpark` include it;
   unpark starts it together with the domain controller, before the session hosts.
 
-Semaphore templates (project `AVD-Lab`, repository/inventory/environment as the others):
-`OpenEMR - Deploy` (`openemr/ansible/deploy.yml`; survey: `admin_source_cidr`, `openemr_admin_password`
-secret, `vm_admin_password` secret, `vm_size`, `dns_hostname`, `openemr_version`, `peer_to_avd`) and
-`OpenEMR - Destroy` (`openemr/ansible/destroy.yml`). Login: user `admin` with `openemr_admin_password`.
+Semaphore templates (project `AVD-Lab`, repository/inventory/environment `azure-avd-lab` as the others):
+`App Server - Deploy` (`appserver/ansible/deploy.yml`; survey: `admin_source_cidr`, `vm_admin_password` secret,
+`gateway_admin_password` secret, `gateway_admin_email`, `apps`, `openemr_admin_password` secret, `vm_size`,
+`dns_hostname`, `mcp_gateway_version`, `openemr_version`, `peer_to_avd`) and `App Server - Destroy`
+(`appserver/ansible/destroy.yml`). This replaces the old `OpenEMR - Deploy` / `OpenEMR - Destroy` templates.
 
 ## Publishing a RemoteApp
 
