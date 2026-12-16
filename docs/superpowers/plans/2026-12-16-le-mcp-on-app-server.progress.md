@@ -22,3 +22,9 @@ Final: minor (deferred): M7 verbose -vvvv prints extra_vars; env LE_TOKEN with t
 Final: minor (deferred): M8 tests: fake gateway proves its own merge; smoke test single session, not concurrent; log check weak at default level.
 Final: minor (deferred): M9 wrong/expired token reported as success (gateway/le-mcp do not need it for initialize/tools-list) — README now says to use connection_check.
 Final: not deployed with le_token before, so no old tfstate holds a token (reviewer asked).
+Task R4 step 4: complete — user approved push+deploy. Pushed 90bedde to public main (secret scan clean); Semaphore task 40 (App Server - Deploy, apps=openemr,le-mcp) success in ~13 min: gateway healthy, login-enterprise registered WITHOUT token, 13 tools.
+Post-deploy verification (2026-12-16): through gateway /mcp with a 30-day API token: initialize, tools/list (13), connection_check OK, list_tests real data; user had pasted the LE token in /admin (gateway entry authType=bearer, modifiedVia=ui). Write test with user approval: Configuration_UpdateAccount on testuser01 Custom5 -> 204, read back OK, other fields unchanged.
+Ruling (post-deploy): 'first test user' = testuser01 (older, a test account), not m.kent (alphabetically first, looks like the owner's own account) — an update sends all five custom fields back unchanged because PUT may replace fields — cost if wrong: Custom5 set on the wrong account, undone by setting it back to empty.
+Ruling (post-deploy): my first reading of the gateway entry used snake_case keys (auth_type -> None); the real API returns camelCase (authType). Not a code bug (playbook reads only name/id). Verified by re-reading the raw entry.
+Ruling: status.md added at repo root as the operating summary (no secrets, no addresses); decisions remain in the ledgers + status.md 'Decisions'.
+Open: revoke the 30-day test API token; rotate Azure SP secret; test the Semaphore le_token route; park/unpark and destroy untested.
